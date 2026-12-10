@@ -28,7 +28,7 @@ require_once dirname(__FILE__) . '/classes/SellerThreadState.php';
 class PrestashopAPI extends Module
 {
     /** @var string Kept in a constant so the API client can send it as a user agent. */
-    const MODULE_VERSION = '2.5.0';
+    const MODULE_VERSION = '2.5.1';
 
     /** @var string Query parameter for config-page actions. "action" is reserved by the admin dispatcher. */
     const ACTION_PARAM = 'psapi_action';
@@ -53,6 +53,19 @@ class PrestashopAPI extends Module
 
     /** @var int Waiting conversations listed by name in the Dashboard notice. */
     const DASHBOARD_ROWS = 5;
+
+    /**
+     * @var int Seconds after which the Dashboard notice checks the marketplace again, in the
+     *          background, instead of trusting the cached conversations.
+     */
+    const DASHBOARD_MAX_AGE = 300;
+
+    /**
+     * @var string Cache key whose age the Dashboard notice goes by: the downloaded messages,
+     *             not the last-message map derived from them, which is also rewritten when
+     *             a download fails and the old messages are reused.
+     */
+    const DASHBOARD_AGE_KEY = 'allmessages';
 
     /** @var array Every hook the module needs. Checked on each visit to the config page. */
     const HOOKS = array(
@@ -354,6 +367,10 @@ class PrestashopAPI extends Module
                 $this->exportCsv();
                 break;
 
+            case 'dashboard':
+                $this->refreshDashboardNotice();
+                break;
+
             case 'readall':
                 SellerThreadState::setRead(null, true);
                 $this->redirectBack(7, '', 'messages');
@@ -488,6 +505,45 @@ class PrestashopAPI extends Module
         $this->rebuildBadgeMap($sales);
 
         return true;
+    }
+
+    /**
+     * Answers the Dashboard notice's background request: downloads the conversations again
+     * when the cached copy is older than DASHBOARD_MAX_AGE, then returns the notice as JSON.
+     *
+     * Up to 2.5.0 the notice only ever read the cache, and the cache only moved with the cron
+     * URL (hourly at best) or a visit to this module. A buyer answered on the marketplace
+     * itself therefore stayed "waiting for you" on the Dashboard until the next cron run.
+     */
+    private function refreshDashboardNotice()
+    {
+        // The marketplace can take seconds to answer. Without this the session lock would
+        // hold up every other back-office page the merchant opens in the meantime.
+        if (function_exists('session_status') && session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+
+        $client = $this->client();
+
+        // Checked again here: another tab, or the cron URL, may have refreshed it meanwhile.
+        if ($client->hasKey() && $client->isOlderThan(self::DASHBOARD_AGE_KEY, self::DASHBOARD_MAX_AGE)) {
+            $threads = $client->getThreads(true);
+            $last = $client->getLastMessages(true);
+
+            if (is_array($threads) && $threads && SellerThreadState::tableExists()) {
+                SellerThreadState::sync($threads, $last);
+            }
+        }
+
+        $html = $client->hasKey() ? $this->renderDashboardNotice($this->client(false), '') : '';
+
+        if (!headers_sent()) {
+            header('Content-Type: application/json');
+            header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
+        }
+
+        echo json_encode(array('html' => $html));
+        exit;
     }
 
     /**
@@ -1643,7 +1699,9 @@ class PrestashopAPI extends Module
      * Tells the merchant on the back-office Dashboard that buyers are waiting.
      *
      * Reads the cache only: this hook fires on every Dashboard page load, and an admin page
-     * must never block on the marketplace. If nothing has been downloaded yet, it says nothing.
+     * must never block on the marketplace. When the cached copy is older than
+     * DASHBOARD_MAX_AGE the notice carries a URL its script calls in the background
+     * (refreshDashboardNotice()), and swaps itself for the fresh answer.
      */
     public function hookDisplayDashboardTop()
     {
@@ -1662,17 +1720,49 @@ class PrestashopAPI extends Module
                 return '';
             }
 
-            $threads = $client->getThreads();
+            $refresh_url = $client->isOlderThan(self::DASHBOARD_AGE_KEY, self::DASHBOARD_MAX_AGE)
+                ? $this->configUrl() . '&' . self::ACTION_PARAM . '=dashboard'
+                : '';
 
-            if (!is_array($threads) || !$threads) {
-                return '';
-            }
+            return $this->renderDashboardNotice($client, $refresh_url);
+        } catch (Throwable $e) {
+            PrestaShopLogger::addLog('PrestashopAPI dashboard: ' . $e->getMessage(), 2);
 
+            return '';
+        } catch (Exception $e) {
+            PrestaShopLogger::addLog('PrestashopAPI dashboard: ' . $e->getMessage(), 2);
+
+            return '';
+        }
+    }
+
+    /**
+     * The Dashboard notice, from cached data only.
+     *
+     * @param string $refresh_url When not empty, the notice's script calls it once and
+     *                            replaces the notice with the answer.
+     *
+     * @return string
+     */
+    private function renderDashboardNotice(SellerApiClient $client, $refresh_url)
+    {
+        $threads = $client->getThreads();
+        $has_data = is_array($threads) && $threads;
+
+        if (!$has_data && $refresh_url === '') {
+            return '';
+        }
+
+        $counts = array('total' => 0, 'unread' => 0, 'pinned' => 0);
+        $waiting = array();
+
+        if ($has_data) {
             $last = $client->getLastMessages();
 
             // Only until the one-time rebuild has run (first Dashboard view after an update
             // that nobody followed with a visit to the module or a cron call). After that the
-            // table is kept current by the configuration page and the cron URL.
+            // table is kept current by the configuration page, the cron URL and the notice's
+            // own background refresh.
             if (!SellerThreadState::isCurrentModel()) {
                 SellerThreadState::sync($threads, $last);
             }
@@ -1680,7 +1770,6 @@ class PrestashopAPI extends Module
             // Rendered even at zero. The block previously hid itself whenever nothing was
             // waiting, which is indistinguishable from the module being broken.
             $counts = SellerThreadState::counts();
-            $waiting = array();
 
             if ($counts['unread'] > 0) {
                 foreach ($this->buildThreads($threads, $last) as $row) {
@@ -1694,25 +1783,19 @@ class PrestashopAPI extends Module
                     }
                 }
             }
-
-            $this->context->smarty->assign(array(
-                'psapi_waiting' => $waiting,
-                'psapi_unread' => $counts['unread'],
-                'psapi_pinned' => $counts['pinned'],
-                'psapi_total' => $counts['total'] ? $counts['total'] : count($threads),
-                'psapi_messages_url' => $this->configUrl() . '&psapi_filter=unread#psapi-messages',
-            ));
-
-            return $this->context->smarty->fetch($this->local_path . 'views/templates/admin/dashboard.tpl');
-        } catch (Throwable $e) {
-            PrestaShopLogger::addLog('PrestashopAPI dashboard: ' . $e->getMessage(), 2);
-
-            return '';
-        } catch (Exception $e) {
-            PrestaShopLogger::addLog('PrestashopAPI dashboard: ' . $e->getMessage(), 2);
-
-            return '';
         }
+
+        $this->context->smarty->assign(array(
+            'psapi_has_data' => $has_data,
+            'psapi_refresh_url' => $refresh_url,
+            'psapi_waiting' => $waiting,
+            'psapi_unread' => $counts['unread'],
+            'psapi_pinned' => $counts['pinned'],
+            'psapi_total' => $counts['total'] ? $counts['total'] : ($has_data ? count($threads) : 0),
+            'psapi_messages_url' => $this->configUrl() . '&psapi_filter=unread#psapi-messages',
+        ));
+
+        return $this->context->smarty->fetch($this->local_path . 'views/templates/admin/dashboard.tpl');
     }
 
     public function hookActionFrontControllerSetMedia()

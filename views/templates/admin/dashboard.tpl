@@ -12,6 +12,9 @@
 *  @copyright 2019-2026 MEG Venture & Consulting Ltd.
 *  @license   https://opensource.org/licenses/MIT MIT License
 *}
+{* One wrapper around everything: when the cached conversations are old, the script at the
+   bottom asks the module for a fresh notice and replaces this element with the answer. *}
+<div id="psapi-dashboard-notice"{if $psapi_refresh_url} data-psapi-refresh="{$psapi_refresh_url|escape:'html':'UTF-8'}"{/if}>
 <style>
 {literal}
 /* Back-office icons. These used to be FontAwesome 4, which the back office shipped up to
@@ -32,7 +35,9 @@ h3 .material-icons.mv-ico,
 {* Only back-office Bootstrap classes here, no psapi-* ones: this renders on the Dashboard
    controller, where the module's admin.css is never loaded. Custom classes would match
    nothing and the block would appear unstyled next to its siblings. *}
-{if $psapi_unread > 0}
+{if !$psapi_has_data}
+	{* Nothing cached yet: the background refresh below fills this in. *}
+{elseif $psapi_unread > 0}
 	<div class="alert alert-warning">
 		<i class="material-icons mv-ico">forum</i>
 		{if $psapi_unread == 1}
@@ -69,4 +74,28 @@ h3 .material-icons.mv-ico,
 			{l s='Open Seller Dashboard' mod='PrestashopAPI'}
 		</a>
 	</div>
+{/if}
+</div>
+{if $psapi_refresh_url}
+<script>
+{literal}
+(function () {
+	var box = document.getElementById('psapi-dashboard-notice');
+	var url = box ? box.getAttribute('data-psapi-refresh') : '';
+
+	if (!url || !window.fetch) {
+		return;
+	}
+
+	fetch(url, { credentials: 'same-origin' })
+		.then(function (response) { return response.ok ? response.json() : null; })
+		.then(function (data) {
+			if (data && typeof data.html === 'string' && data.html !== '') {
+				box.outerHTML = data.html;
+			}
+		})
+		.catch(function () {});
+})();
+{/literal}
+</script>
 {/if}

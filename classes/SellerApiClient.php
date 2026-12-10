@@ -662,6 +662,34 @@ class SellerApiClient
     }
 
     /**
+     * How long ago an endpoint's cached copy was downloaded.
+     *
+     * @return int|null Seconds, or null when nothing usable is cached under that key.
+     */
+    public function cacheAge($key)
+    {
+        $entry = $this->readCache($key);
+        $time = $entry !== false ? strtotime($entry['date_add']) : false;
+
+        return $time === false ? null : max(0, time() - $time);
+    }
+
+    /**
+     * Whether an endpoint's cached copy is missing or was downloaded more than $seconds ago.
+     *
+     * Separate from the cache lifetime in Settings: that one decides when the module page
+     * downloads again, this lets a caller ask for something fresher (the Dashboard notice).
+     *
+     * @return bool
+     */
+    public function isOlderThan($key, $seconds)
+    {
+        $age = $this->cacheAge($key);
+
+        return $age === null || $age > (int) $seconds;
+    }
+
+    /**
      * @return array{payload: array, fresh: bool, date_add: string}|false
      */
     private function readCache($key)

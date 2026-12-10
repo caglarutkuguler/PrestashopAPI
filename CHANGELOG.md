@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.5.1
+
+### Fixed
+
+- The back-office Dashboard could keep saying that marketplace conversations were waiting for you after you had answered them on the marketplace itself. The notice only read the local copy of your conversations, and that copy moved only with the cron URL or a visit to the module, so an answer given in between stayed invisible until the next run. The notice now checks the marketplace by itself, in the background, when its copy is more than five minutes old, and updates in place a few seconds later.
+- When no conversations had been downloaded yet (for example right after replying from the module), the Dashboard showed no notice at all until the next refresh. It now fetches them by itself.
+
+### Notes
+
+- The Dashboard page itself still never waits for the marketplace: the check runs after the page has loaded, at most once every five minutes, and only while someone has the Dashboard open.
+- The cron URL is still what keeps the storefront badge and the sales figures current.
+- No table changes, no upgrade script. New test: tests/DashboardRefreshTest.php.
+
 ## 2.5.0
 
 ### Changed
