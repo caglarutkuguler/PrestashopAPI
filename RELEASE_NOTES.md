@@ -2,6 +2,12 @@
 
 _Only customer-relevant changes are listed. Internal refactoring, tests and housekeeping are omitted._
 
+## 2.5.1
+
+### Fixed
+- The back-office Dashboard could keep saying that marketplace conversations were waiting for you after you had answered them on the marketplace itself. The notice only read the local copy of your conversations, and that copy moved only with the cron URL or a visit to the module, so an answer given in between stayed invisible until the next run. The notice now checks the marketplace by itself, in the background, when its copy is more than five minutes old, and updates in place a few seconds later
+- When no conversations had been downloaded yet (for example right after replying from the module), the Dashboard showed no notice at all until the next refresh. It now fetches them by itself
+
 ## 2.5.0
 
 ### Improved
@@ -23,13 +29,3 @@ _Only customer-relevant changes are listed. Internal refactoring, tests and hous
 - The back-office Dashboard could say that hundreds of marketplace conversations were waiting for you when none were. A conversation used to go back to unread whenever anything about it changed, including your own replies on the marketplace and a renamed product. It is now unread only when the buyer wrote the last message and you have not seen it yet
 - After replying from the module, the conversation could come back as unread until the next refresh
 - Subjects, product names and shop addresses in the conversation list are now shown as plain text; an apostrophe could appear as "&#039;"
-
-## 2.3.0
-
-### New
-- Multistore support. With several shops, the marketplace figures behind the product badge and the last-updated date are stored once for the whole installation, because they belong to the seller account: calling the cron URL from any shop now refreshes them for every shop
-- A notice on the configuration page when you are in the All shops or shop group context, explaining that settings saved there are the default for every shop, that one seller account normally serves all shops, and how the badge and the dashboard count orders
-
-### Fixed
-- With several shops, the "Marketplace + this shop" badge counted the orders of every shop. It now counts only the orders of the shop being visited
-- With several shops, a product pinned by hand on the Products tab could show the name of another shop's language row. The name now comes from the current shop
